@@ -10,6 +10,9 @@
 --
 -- Deploy together with the matching application code: the old code can no
 -- longer save games once this migration is applied.
+--
+-- Safe to re-run. Ends with a self-check that aborts the whole migration
+-- (nothing is changed) if the tables would still be exposed.
 -- ============================================================
 
 
@@ -22,6 +25,10 @@ grant update (first_name, last_name) on table public.profiles to authenticated;
 
 -- Admin edits go through /api/admin/keys (service role); admins keep read access.
 drop policy if exists "Admins update all profiles" on public.profiles;
+
+-- Early versions of the initial schema created this policy with using (true)
+-- (every row readable); it may still exist in databases set up from them.
+drop policy if exists "Anyone can read referral codes" on public.profiles;
 
 -- game_sessions: users read their own history, only the server writes.
 drop policy if exists "Users insert own sessions" on public.game_sessions;
@@ -50,11 +57,19 @@ begin
   end loop;
 end $$;
 
+-- References to profiles that no longer exist would block the new constraint.
+update public.profiles p
+   set referred_by = null
+ where p.referred_by is not null
+   and not exists (select 1 from public.profiles r where r.id = p.referred_by);
+
 alter table public.profiles
   add constraint profiles_referred_by_fkey
   foreign key (referred_by) references public.profiles (id) on delete set null;
 
 -- New rows must hold sane scores (existing rows are not re-validated).
+alter table public.game_sessions
+  drop constraint if exists game_sessions_score_range;
 alter table public.game_sessions
   add constraint game_sessions_score_range
   check (score between 0 and 100
@@ -545,5 +560,88 @@ grant execute on function public.apply_referral_bonus(uuid)                     
 grant execute on function public.activate_subscription(uuid, text, text, boolean) to service_role;
 grant execute on function public.finish_game_run(uuid, uuid, int, int, int, int) to service_role;
 grant execute on function public.run_daily_check()                               to service_role;
+
+
+-- ── 9. Self-check ──────────────────────────────────────────
+-- Raises (and so rolls back everything above) if the API roles could still
+-- read or change what they must not, e.g. because of a policy or grant that
+-- was added by hand and is not in the migrations.
+
+do $$
+declare
+  v_problems text[] := '{}';
+  v_role     text;
+  v_fn       text;
+  v_table    text;
+  v_policy   record;
+begin
+  foreach v_role in array array['anon', 'authenticated'] loop
+    if has_table_privilege(v_role, 'public.profiles', 'INSERT, DELETE, TRUNCATE')
+       or has_column_privilege(v_role, 'public.profiles', 'is_admin', 'UPDATE')
+       or has_column_privilege(v_role, 'public.profiles', 'keys', 'UPDATE')
+       or has_column_privilege(v_role, 'public.profiles', 'subscription_status', 'UPDATE')
+       or has_column_privilege(v_role, 'public.profiles', 'stripe_customer_id', 'UPDATE')
+       or has_column_privilege(v_role, 'public.profiles', 'referred_by', 'UPDATE') then
+      v_problems := v_problems || format('%s can change protected profile data', v_role);
+    end if;
+
+    if has_table_privilege(v_role, 'public.game_sessions', 'INSERT, UPDATE, DELETE, TRUNCATE') then
+      v_problems := v_problems || format('%s can write game_sessions', v_role);
+    end if;
+
+    foreach v_table in array array['public.game_runs', 'public.stripe_events'] loop
+      if has_table_privilege(v_role, v_table, 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE') then
+        v_problems := v_problems || format('%s can access %s', v_role, v_table);
+      end if;
+    end loop;
+
+    foreach v_fn in array array[
+      'public.apply_key_grant(uuid, integer)',
+      'public.admin_adjust_keys(uuid, integer, boolean)',
+      'public.apply_referral_bonus(uuid)',
+      'public.activate_subscription(uuid, text, text, boolean)',
+      'public.finish_game_run(uuid, uuid, integer, integer, integer, integer)',
+      'public.run_daily_check()'
+    ] loop
+      if has_function_privilege(v_role, v_fn, 'EXECUTE') then
+        v_problems := v_problems || format('%s can call %s', v_role, v_fn);
+      end if;
+    end loop;
+  end loop;
+
+  if has_table_privilege('anon', 'public.profiles', 'SELECT') then
+    v_problems := v_problems || 'anon can read profiles'::text;
+  end if;
+
+  if to_regclass('public.referral_codes') is not null then
+    v_problems := v_problems || 'view public.referral_codes still exists'::text;
+  end if;
+
+  for v_policy in
+    select tablename, policyname
+      from pg_policies
+     where schemaname = 'public'
+       and tablename in ('profiles', 'game_sessions')
+       and cmd in ('SELECT', 'ALL')
+       and qual = 'true'
+  loop
+    v_problems := v_problems || format('policy "%s" on %s lets everyone read every row',
+                                       v_policy.policyname, v_policy.tablename);
+  end loop;
+
+  if exists (
+    select 1 from pg_class c
+     where c.oid in ('public.profiles'::regclass, 'public.game_sessions'::regclass,
+                     'public.game_runs'::regclass, 'public.stripe_events'::regclass)
+       and not c.relrowsecurity
+  ) then
+    v_problems := v_problems || 'row level security is off on a protected table'::text;
+  end if;
+
+  if cardinality(v_problems) > 0 then
+    raise exception 'security hardening self-check failed: %', array_to_string(v_problems, '; ')
+      using hint = 'Nothing was changed. Remove the extra grant or policy, then run the migration again.';
+  end if;
+end $$;
 
 notify pgrst, 'reload schema';

@@ -36,8 +36,12 @@ Databázové testy (`tests/db.test.mjs`) pustí všechny migrace v PGlite s emul
 
 ## Databáze
 
-Migrace jsou v `supabase/migrations/` a aplikují se **v pořadí podle názvu**:
-Supabase CLI (`supabase db push`), nebo ručně v SQL editoru soubor po souboru.
+Migrace jsou v `supabase/migrations/` a aplikují se **v pořadí podle názvu**.
+
+Starší migrace se v produkci spouštěly ručně v SQL editoru, takže o nich Supabase CLI neví
+a `supabase db push` by je zkusil spustit znovu. Na existující databázi proto spouštěj jen
+nové soubory v SQL editoru (nebo starší nejdřív označ jako aplikované:
+`supabase migration repair --status applied <verze>`).
 
 Bezpečnostní model po migraci `20261217120000_security_hardening.sql`:
 
@@ -53,14 +57,24 @@ Bezpečnostní model po migraci `20261217120000_security_hardening.sql`:
 
 ## Nasazení této verze (pořadí je důležité)
 
-Stará verze aplikace po migraci neumí ukládat hry a nová verze bez migrace neumí hru spustit.
-Proto obojí nasadit hned po sobě, ideálně v klidné době:
+Migrace `20261217120000_security_hardening.sql` jde spustit opakovaně a na konci se sama
+zkontroluje. Kdyby po ní zůstal některý přístup otevřený (třeba ručně přidaná politika),
+skončí chybou `security hardening self-check failed: …` a **nezmění nic**.
 
-1. Záloha databáze (Supabase → Database → Backups).
-2. Aplikovat migrace (viz výše).
-3. Hned nasadit aplikaci na Vercel.
+Stará verze aplikace po migraci neuloží hru, nová bez migrace hru nespustí. Nejšetrnější pořadí:
+
+1. **Záloha** (SQL editor). Schéma `backup` není vystavené přes API:
+   ```sql
+   create schema if not exists backup;
+   create table backup.profiles_20261217 as table public.profiles;
+   create table backup.game_sessions_20261217 as table public.game_sessions;
+   ```
+2. **Mergnout PR** a počkat, až Vercel dokončí produkční nasazení.
+3. **Hned potom** v SQL editoru spustit celý soubor migrace (SQL editor ho provede jako jednu
+   transakci). Mezi kroky 2 a 3 nejde začít novou hru („Sezení se nepodařilo spustit“),
+   nic se ale neztratí a Stripe případné události zopakuje.
 4. Zkontrolovat, že ve Vercelu je nastavený `CRON_SECRET` a `NEXT_PUBLIC_APP_URL`.
-5. Spustit kontrolní dotazy níže.
+5. Spustit kontrolní dotazy níže. Zálohu po pár dnech smaž: `drop schema backup cascade;`
 
 ## Nastavení mimo kód
 

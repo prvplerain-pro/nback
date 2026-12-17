@@ -465,3 +465,46 @@ describe('after the security hardening migration', () => {
     assert.deepEqual(rows[0], { s: 0, r: 0 })
   })
 })
+
+describe('applying the migration to an existing database', () => {
+  const hardeningSql = () => readFileSync(join(MIGRATIONS, HARDENING), 'utf8')
+
+  test('can be run again without errors or changes in behaviour', async () => {
+    const db = await newDb()
+    const uid = await createUser(db)
+    await db.exec(hardeningSql())
+    await assert.rejects(
+      as(db, 'authenticated', uid, `update public.profiles set is_admin = true where id = auth.uid()`),
+      DENIED,
+    )
+    const { rows } = await db.query(
+      `select count(*)::int as n from pg_constraint where conname = 'game_sessions_score_range'`,
+    )
+    assert.equal(rows[0].n, 1)
+  })
+
+  test('removes the old read-everything policy and orphaned referrals', async () => {
+    const db = await newDb({ before: HARDENING })
+    await db.exec(`create policy "Anyone can read referral codes" on public.profiles for select using (true)`)
+    await db.exec(`alter table public.profiles drop constraint profiles_referred_by_fkey`)
+    const a = await createUser(db)
+    const b = await createUser(db)
+    await db.query(`update public.profiles set referred_by = gen_random_uuid() where id = $1`, [b])
+
+    await db.exec(hardeningSql())
+
+    const visible = await as(db, 'authenticated', a, `select id from public.profiles`)
+    assert.deepEqual(visible.rows.map((r) => r.id), [a])
+    assert.equal((await profile(db, b)).referred_by, null)
+  })
+
+  test('aborts and changes nothing if a table would stay readable by everyone', async () => {
+    const db = await newDb({ before: HARDENING })
+    await db.exec(`create policy "Public profiles" on public.profiles for select using (true)`)
+
+    await assert.rejects(db.exec(hardeningSql()), /self-check failed: policy "Public profiles" on profiles/)
+
+    const { rows } = await db.query(`select to_regclass('public.game_runs') as t`)
+    assert.equal(rows[0].t, null, 'the whole migration was rolled back')
+  })
+})
