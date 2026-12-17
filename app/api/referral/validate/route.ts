@@ -1,27 +1,25 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { createClient } from '@supabase/supabase-js'
+import { createAdminClient } from '@/lib/supabase/admin'
 
-// Public route — no auth needed (used before signup)
+// Public route (used before signup). Answers only "is this code valid?" —
+// the referral itself is resolved by the signup trigger, not by the client.
 export async function GET(req: NextRequest) {
-  const code = req.nextUrl.searchParams.get('code')
-  if (!code) return NextResponse.json({ valid: false })
+  const code = (req.nextUrl.searchParams.get('code') ?? '').trim().toUpperCase()
+  const headers = { 'Cache-Control': 'no-store' }
 
-  const supabase = createClient(
-    process.env.NEXT_PUBLIC_SUPABASE_URL!,
-    process.env.SUPABASE_SERVICE_ROLE_KEY!
-  )
+  if (!/^[A-Z0-9]{4,16}$/.test(code)) {
+    return NextResponse.json({ valid: false }, { headers })
+  }
 
-  const { data } = await supabase
+  const { data, error } = await createAdminClient()
     .from('profiles')
-    .select('id, email')
-    .eq('referral_code', code.toUpperCase())
-    .single()
+    .select('id')
+    .eq('referral_code', code)
+    .maybeSingle()
 
-  if (!data) return NextResponse.json({ valid: false })
-
-  return NextResponse.json({
-    valid: true,
-    referrerId: data.id,
-    // Don't expose email — just enough to show "Invited by a friend"
-  })
+  if (error) {
+    console.error('referral lookup failed', error)
+    return NextResponse.json({ valid: false }, { status: 500, headers })
+  }
+  return NextResponse.json({ valid: Boolean(data) }, { headers })
 }

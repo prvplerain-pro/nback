@@ -1,11 +1,41 @@
-import { GameTrial } from '@/types'
+// Pure game logic shared by the browser and the server (no imports with side effects).
+// The rules that change keys live in SQL (finish_game_run / run_daily_check);
+// keep the constants below in sync with supabase/migrations/*_security_hardening.sql.
+import type { GameTrial } from '@/types'
 
-const LETTERS = ['C', 'H', 'K', 'L', 'Q', 'R', 'S', 'T']
+export const LETTERS = ['C', 'H', 'K', 'L', 'Q', 'R', 'S', 'T'] as const
 const POSITIONS = [0, 1, 2, 3, 5, 6, 7, 8] // center (4) never used
+
+// ── Rules ──────────────────────────────────────────────────
+export const MAX_KEYS = 3
+export const DAILY_SESSION_GOAL = 14
+export const RECOVERY_STREAK = 3
+export const LEVEL_UP_THRESHOLD = 90
+export const LEVEL_DOWN_THRESHOLD = 80
+export const MIN_N_LEVEL = 1
+export const MAX_N_LEVEL = 20
+
+// ── Timing (ms) ────────────────────────────────────────────
+export const STIMULUS_MS = 2500
+export const RESPONSE_MS = 500 // window after stimulus ends
+export const FEEDBACK_MS = 300
+export const BETWEEN_MS = 200
+export const TRIAL_MS = STIMULUS_MS + RESPONSE_MS + FEEDBACK_MS + BETWEEN_MS
+
+export type TrialResponse = { position: boolean; audio: boolean }
+
+export function trialCount(nLevel: number): number {
+  return nLevel + 20
+}
+
+export function clampNLevel(n: number): number {
+  if (!Number.isFinite(n)) return MIN_N_LEVEL
+  return Math.min(MAX_N_LEVEL, Math.max(MIN_N_LEVEL, Math.round(n)))
+}
 
 // ── Trial generation ───────────────────────────────────────
 export function generateTrials(nLevel: number): GameTrial[] {
-  const totalTrials = nLevel + 20
+  const totalTrials = trialCount(nLevel)
   const trials: GameTrial[] = []
 
   for (let i = 0; i < totalTrials; i++) {
@@ -44,7 +74,7 @@ export function getMatches(
 export function calculateScoreBreakdown(
   trials: GameTrial[],
   nLevel: number,
-  responses: Array<{ position: boolean; audio: boolean }>
+  responses: TrialResponse[]
 ): { position: number; audio: number; overall: number } {
   let posCorrect = 0
   let audioCorrect = 0
@@ -67,72 +97,109 @@ export function calculateScoreBreakdown(
   }
 }
 
-export function calculateScore(
-  trials: GameTrial[],
-  nLevel: number,
-  responses: Array<{ position: boolean; audio: boolean }>
-): number {
-  return calculateScoreBreakdown(trials, nLevel, responses).overall
-}
-
-export function calculateSplitScore(
-  trials: GameTrial[],
-  nLevel: number,
-  responses: Array<{ position: boolean; audio: boolean }>
-): { positionScore: number; audioScore: number } {
-  let posCorrect = 0
-  let audioCorrect = 0
-  let total = 0
-
-  for (let i = nLevel; i < trials.length; i++) {
-    const { positionMatch, audioMatch } = getMatches(trials, i, nLevel)
-    const r = responses[i] ?? { position: false, audio: false }
-    if (r.position === positionMatch) posCorrect++
-    if (r.audio === audioMatch) audioCorrect++
-    total++
-  }
-
-  return {
-    positionScore: total > 0 ? Math.round((posCorrect / total) * 100) : 0,
-    audioScore:    total > 0 ? Math.round((audioCorrect / total) * 100) : 0,
-  }
-}
-
-// ── Adaptive level suggestion ──────────────────────────────
+// ── Adaptive level ─────────────────────────────────────────
 export function nextNLevel(currentN: number, scorePercent: number): number {
-  if (scorePercent >= 90) return currentN + 1
-  if (scorePercent < 80) return Math.max(1, currentN - 1)
-  return currentN // 80–89 = stagnation
+  if (scorePercent >= LEVEL_UP_THRESHOLD) return clampNLevel(currentN + 1)
+  if (scorePercent < LEVEL_DOWN_THRESHOLD) return clampNLevel(currentN - 1)
+  return clampNLevel(currentN) // 80–89 = stagnation
 }
 
-// ── Letter audio (public/audio/*.mp3) ───────────────────────
-const preloadCache: HTMLAudioElement[] = []
-let audioUnlocked = false
-
-export function speakLetter(letter: string) {
-  if (typeof window === 'undefined') return
-  const audio = new Audio(`/audio/${letter}.mp3`)
-  audio.play().catch(() => {})
+/** N the next game is played at — decided by the server, shown by the pages. */
+export function expectedNLevel(input: {
+  highScore: number
+  isRecovery: boolean
+  lastSession: { nLevel: number; score: number } | null
+}): number {
+  if (input.isRecovery || !input.lastSession) return clampNLevel(input.highScore)
+  return nextNLevel(input.lastSession.nLevel, input.lastSession.score)
 }
 
-export function preloadAudio() {
-  if (preloadCache.length > 0) return
-  const letters = ['C', 'H', 'K', 'L', 'Q', 'R', 'S', 'T']
-  letters.forEach(l => {
-    const a = new Audio(`/audio/${l}.mp3`)
-    a.preload = 'auto'
-    preloadCache.push(a)
+// ── Game day (must match public.game_day() in SQL) ─────────
+export const GAME_TIME_ZONE = 'Europe/Prague'
+
+const dayFormat = new Intl.DateTimeFormat('en-CA', {
+  timeZone: GAME_TIME_ZONE,
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+})
+
+/** Calendar day ("YYYY-MM-DD") the moment belongs to in the game's time zone. */
+export function gameDay(date: Date | string = new Date()): string {
+  return dayFormat.format(typeof date === 'string' ? new Date(date) : date)
+}
+
+/** The last `count` game days, oldest first, ending today. */
+export function lastGameDays(count: number, now: Date = new Date()): string[] {
+  const today = new Date(`${gameDay(now)}T00:00:00Z`)
+  return Array.from({ length: count }, (_, i) => {
+    const d = new Date(today)
+    d.setUTCDate(today.getUTCDate() - (count - 1 - i))
+    return d.toISOString().slice(0, 10)
   })
 }
 
-export function unlockAudio() {
-  if (audioUnlocked) return
-  audioUnlocked = true
-  const a = new Audio(`/audio/C.mp3`)
-  a.volume = 0.01
-  a.play().then(() => { a.pause() }).catch(() => {})
+const partsFormat = new Intl.DateTimeFormat('en-GB', {
+  timeZone: GAME_TIME_ZONE,
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
+  hourCycle: 'h23',
+})
+
+/** Offset of the game's time zone from UTC at the given instant, in ms. */
+function zoneOffsetMs(instant: number): number {
+  const parts = partsFormat.formatToParts(new Date(instant))
+  const get = (type: string) => Number(parts.find((p) => p.type === type)?.value ?? 0)
+  const asUtc = Date.UTC(get('year'), get('month') - 1, get('day'), get('hour'), get('minute'), get('second'))
+  return asUtc - Math.floor(instant / 1000) * 1000
 }
 
-function randomFrom<T>(arr: T[]): T {
+/**
+ * Milliseconds until the current game day ends (next midnight in the game's
+ * time zone). Correct on DST change days, which are 23 or 25 hours long.
+ */
+export function msUntilGameDayEnd(now: Date = new Date()): number {
+  const [y, m, d] = gameDay(now).split('-').map(Number)
+  const nextMidnightUtc = Date.UTC(y, m - 1, d + 1)
+  // EU DST switches at 01:00 UTC, so the offset at 00:00 UTC of the next day
+  // equals the offset at the local midnight we are looking for.
+  const end = nextMidnightUtc - zoneOffsetMs(nextMidnightUtc)
+  return Math.max(0, end - now.getTime())
+}
+
+// ── Validation of data coming over the network ─────────────
+export function isTrialResponseList(value: unknown, length: number): value is TrialResponse[] {
+  return (
+    Array.isArray(value) &&
+    value.length === length &&
+    value.every(
+      (r) =>
+        typeof r === 'object' &&
+        r !== null &&
+        typeof (r as TrialResponse).position === 'boolean' &&
+        typeof (r as TrialResponse).audio === 'boolean'
+    )
+  )
+}
+
+export function isGameTrialList(value: unknown): value is GameTrial[] {
+  return (
+    Array.isArray(value) &&
+    value.length > 0 &&
+    value.every(
+      (t) =>
+        typeof t === 'object' &&
+        t !== null &&
+        POSITIONS.includes((t as GameTrial).position) &&
+        (LETTERS as readonly string[]).includes((t as GameTrial).letter)
+    )
+  )
+}
+
+function randomFrom<T>(arr: readonly T[]): T {
   return arr[Math.floor(Math.random() * arr.length)]
 }

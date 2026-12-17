@@ -17,48 +17,47 @@ export default function AdminClient({ profiles }: { profiles: UserRow[] }) {
   const [search, setSearch] = useState('')
   const [loading, setLoading] = useState<string | null>(null)
   const [msg, setMsg] = useState('')
+  const [now] = useState(Date.now)
 
   const filtered = users.filter(u =>
     u.email.toLowerCase().includes(search.toLowerCase())
   )
 
-  async function adjustKeys(userId: string, delta: number) {
-    setLoading(userId + delta)
-    const res = await fetch('/api/admin/keys', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ userId, delta }),
-    })
-    const data = await res.json()
-    if (data.newKeys !== undefined) {
-      setUsers(prev => prev.map(u =>
-        u.id === userId ? { ...u, keys: data.newKeys } : u
-      ))
-      setMsg(`Updated`)
-      setTimeout(() => setMsg(''), 2000)
+  async function updateKeys(userId: string, body: { delta: number } | { reset: true }, loadingKey: string) {
+    setLoading(loadingKey)
+    try {
+      const res = await fetch('/api/admin/keys', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ userId, ...body }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok || typeof data.newKeys !== 'number') {
+        setMsg(`Error: ${data.error ?? res.status}`)
+      } else {
+        setUsers(prev => prev.map(u =>
+          u.id === userId ? { ...u, keys: data.newKeys } : u
+        ))
+        setMsg('Updated')
+      }
+    } catch {
+      setMsg('Error: network')
     }
+    setTimeout(() => setMsg(''), 2500)
     setLoading(null)
   }
 
-  async function resetKeys(userId: string) {
-    setLoading(userId + 'reset')
-    const res = await fetch('/api/admin/keys', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ userId, delta: null, reset: true }),
-    })
-    const data = await res.json()
-    if (data.newKeys !== undefined) {
-      setUsers(prev => prev.map(u =>
-        u.id === userId ? { ...u, keys: data.newKeys } : u
-      ))
-    }
-    setLoading(null)
+  function adjustKeys(userId: string, delta: number) {
+    return updateKeys(userId, { delta }, userId + delta)
+  }
+
+  function resetKeys(userId: string) {
+    return updateKeys(userId, { reset: true }, userId + 'reset')
   }
 
   function daysAgo(dateStr: string | null) {
     if (!dateStr) return 'never'
-    const days = Math.floor((Date.now() - new Date(dateStr).getTime()) / 86400000)
+    const days = Math.floor((now - new Date(dateStr).getTime()) / 86400000)
     if (days === 0) return 'today'
     if (days === 1) return 'yesterday'
     return `${days}d ago`

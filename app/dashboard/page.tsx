@@ -1,6 +1,7 @@
 import { redirect } from 'next/navigation'
 import { createClient } from '@/lib/supabase/server'
 import { needsProfileNames } from '@/lib/profileNames'
+import { gameDay, lastGameDays } from '@/lib/game'
 import DashboardClient from './DashboardClient'
 
 export default async function DashboardPage() {
@@ -9,10 +10,10 @@ export default async function DashboardPage() {
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) redirect('/login')
 
-  const [{ data: profile }, { data: sessions }] = await Promise.all([
+  const [{ data: profile }, { data: sessions }, { count: totalSessions }] = await Promise.all([
     supabase
       .from('profiles')
-      .select('high_score, streak_days, last_played_at, keys, recovery_forfeited, first_name, last_name, sessions_today, subscription_status, is_admin')
+      .select('high_score, streak_days, last_played_at, keys, recovery_forfeited, first_name, last_name, sessions_today, last_session_date, subscription_status, is_admin')
       .eq('id', user.id)
       .single(),
     supabase
@@ -21,6 +22,10 @@ export default async function DashboardPage() {
       .eq('user_id', user.id)
       .order('created_at', { ascending: false })
       .limit(60),
+    supabase
+      .from('game_sessions')
+      .select('id', { count: 'exact', head: true })
+      .eq('user_id', user.id),
   ])
 
   if (!profile) redirect('/login')
@@ -40,7 +45,7 @@ export default async function DashboardPage() {
   let overallTrials = 0
 
   for (const s of sessions ?? []) {
-    const day = s.created_at.split('T')[0]
+    const day = gameDay(s.created_at)
     const pct = clampPct(s.score)
     const w = s.trials > 0 ? s.trials : 1
     if (!sessionsByDay[day]) sessionsByDay[day] = { weightedSum: 0, trialWeight: 0 }
@@ -64,28 +69,15 @@ export default async function DashboardPage() {
   }))
 
   // graf — posledních 14 dní
-  const today = new Date()
-  const chartDays = Array.from({ length: 14 }, (_, i) => {
-    const d = new Date(today)
-    d.setDate(today.getDate() - (13 - i))
-    return d.toISOString().split('T')[0]
-  })
-
+  const chartDays = lastGameDays(14)
   const chartData = chartDays.map(day => dayPct(day))
-
   const chartLabels = chartDays.map(d => {
     const [, m, day] = d.split('-')
     return `${parseInt(day)}/${parseInt(m)}`
   })
 
   // heatmap — posledních 28 dní
-  const heatmapDays = Array.from({ length: 28 }, (_, i) => {
-    const d = new Date(today)
-    d.setDate(today.getDate() - (27 - i))
-    return d.toISOString().split('T')[0]
-  })
-
-  const heatmapData = heatmapDays.map(day => {
+  const heatmapData = lastGameDays(28).map(day => {
     const acc = dayPct(day)
     if (acc === null) return 0
     if (acc >= 80) return 4
@@ -101,6 +93,9 @@ export default async function DashboardPage() {
     (sessions ?? []).length > 0 ? Math.max(...(sessions ?? []).map(s => s.n_level)) : 0
   const highScoreN = Math.max(1, profile.high_score ?? 1, maxNFromSessions)
 
+  // Počítadlo platí jen pro dnešní herní den (cron ho nuluje až v noci).
+  const sessionsToday = profile.last_session_date === gameDay() ? profile.sessions_today ?? 0 : 0
+
   return (
     <DashboardClient
       keys={profile.keys ?? 0}
@@ -108,10 +103,10 @@ export default async function DashboardPage() {
       subscriptionStatus={profile.subscription_status ?? null}
       isAdmin={profile.is_admin ?? false}
       highScore={highScoreN}
-      streakDays={profile?.streak_days ?? 0}
-      totalSessions={(sessions ?? []).length}
+      streakDays={profile.streak_days ?? 0}
+      totalSessions={totalSessions ?? (sessions ?? []).length}
       overallAccuracy={overallAccuracy}
-      sessionsToday={profile?.sessions_today ?? 0}
+      sessionsToday={sessionsToday}
       recentSessions={recentSessions}
       chartLabels={chartLabels}
       chartData={chartData}

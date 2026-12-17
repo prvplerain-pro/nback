@@ -1,35 +1,40 @@
 'use client'
-import { useState, useEffect } from 'react'
+import { useState, useSyncExternalStore } from 'react'
 import { useRouter } from 'next/navigation'
-import { Profile } from '@/types'
+import { RECOVERY_STREAK } from '@/lib/game'
 
-const HIGH_SCORE_STREAK = 3
+const noopSubscribe = () => () => {}
 
 export default function LockedClient({
-  profile,
+  referralCode,
+  highScore,
+  consecutiveHighScores,
   recoveryForfeited,
 }: {
-  profile: Profile
+  referralCode: string | null
+  highScore: number
+  consecutiveHighScores: number
   recoveryForfeited: boolean
 }) {
   const router = useRouter()
   const [copied, setCopied] = useState(false)
-  const refPath = `/register?ref=${profile.referral_code ?? ''}`
-  const [referralUrl, setReferralUrl] = useState(refPath)
-
-  useEffect(() => {
-    setReferralUrl(`${window.location.origin}${refPath}`)
-  }, [refPath])
+  const refPath = `/register?ref=${encodeURIComponent(referralCode ?? '')}`
+  // Plná URL až v prohlížeči (na serveru origin neznáme).
+  const origin = useSyncExternalStore(noopSubscribe, () => window.location.origin, () => '')
+  const referralUrl = `${origin}${refPath}`
 
   async function copyLink() {
-    await navigator.clipboard.writeText(referralUrl)
-    setCopied(true)
-    setTimeout(() => setCopied(false), 2000)
+    try {
+      await navigator.clipboard.writeText(referralUrl)
+      setCopied(true)
+      setTimeout(() => setCopied(false), 2000)
+    } catch {
+      // clipboard může být zakázaný — odkaz zůstává vidět v poli
+    }
   }
 
-  const streak    = profile.consecutive_high_scores
-  const needed    = HIGH_SCORE_STREAK
-  const highScore = profile.high_score
+  const streak    = Math.min(consecutiveHighScores, RECOVERY_STREAK)
+  const needed    = RECOVERY_STREAK
 
   return (
     <>
@@ -281,7 +286,7 @@ export default function LockedClient({
           <div className="li-card">
             <div className="li-card-title">{recoveryForfeited ? 'možnost 1 — pozvi přítele' : 'možnost 2 — pozvi přítele'}</div>
             <div className="li-card-desc">
-              Sdílej odkaz. Když se kamarád přihlásí a předplatí, oba dostanete +1 život.
+              Sdílej odkaz. Když se kamarád zaregistruje a aktivuje předplatné, dostaneš +1 život.
             </div>
             <div className="li-referral-row">
               <input

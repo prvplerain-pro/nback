@@ -1,14 +1,17 @@
 'use client'
 
 import { useState, Suspense } from 'react'
+import Link from 'next/link'
 import { useRouter, useSearchParams } from 'next/navigation'
 import { createClient } from '@/lib/supabase/client'
 import { needsProfileNames } from '@/lib/profileNames'
+import { safeNextPath } from '@/lib/safeRedirect'
 
 function LoginForm() {
   const router = useRouter()
   const params = useSearchParams()
-  const next = params.get('next') ?? '/dashboard'
+  // Jen interní cesty — ?next=https://evil.example by jinak přesměroval mimo aplikaci.
+  const next = safeNextPath(params.get('next'))
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [error, setError] = useState('')
@@ -19,15 +22,16 @@ function LoginForm() {
   async function handleSubmit() {
     setLoading(true)
     setError('')
-    const { error } = await supabase.auth.signInWithPassword({ email, password })
+    const { data, error } = await supabase.auth.signInWithPassword({ email, password })
     if (error) {
-      setError(error.message)
+      setError(error.code === 'invalid_credentials' ? 'Nesprávný e-mail nebo heslo.' : error.message)
       setLoading(false)
       return
     }
     const { data: profile } = await supabase
       .from('profiles')
       .select('first_name, last_name')
+      .eq('id', data.user.id)
       .maybeSingle()
     router.push(needsProfileNames(profile) ? '/settings?complete=1' : next)
   }
@@ -49,7 +53,7 @@ function LoginForm() {
       <div style={{ width: '100%', maxWidth: '360px' }}>
 
         <div style={{ textAlign: 'center', marginBottom: '32px' }}>
-          <a href="/" style={{ fontSize: '14px', fontWeight: 500, color: '#a89aff', letterSpacing: '.06em', textDecoration: 'none' }}>lock-iN</a>
+          <Link href="/" style={{ fontSize: '14px', fontWeight: 500, color: '#a89aff', letterSpacing: '.06em', textDecoration: 'none' }}>lock-iN</Link>
           <p style={{ fontSize: '13px', color: '#8a82c0', marginTop: '8px' }}>přihlášení</p>
         </div>
 

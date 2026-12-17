@@ -199,15 +199,15 @@ export default function HomePage() {
           <div className="sp-label">co říkají uživatelé</div>
           <div className="sp-grid">
             <div className="sp-card">
-              <div className="sp-quote">"Po měsíci jsem začal vnímat rozdíl ve schopnosti soustředit se při práci."</div>
+              <div className="sp-quote">&quot;Po měsíci jsem začal vnímat rozdíl ve schopnosti soustředit se při práci.&quot;</div>
               <div className="sp-name">Jakub M., developer</div>
             </div>
             <div className="sp-card">
-              <div className="sp-quote">"Konečně appka bez gamification bullshitu. Čistá, přímá, funkční."</div>
+              <div className="sp-quote">&quot;Konečně appka bez gamification bullshitu. Čistá, přímá, funkční.&quot;</div>
               <div className="sp-name">Tereza H., studentka</div>
             </div>
             <div className="sp-card">
-              <div className="sp-quote">"Přesně to co jsem hledal — vědecky podložené, bez dětského designu."</div>
+              <div className="sp-quote">&quot;Přesně to co jsem hledal — vědecky podložené, bez dětského designu.&quot;</div>
               <div className="sp-name">Martin K., vědec</div>
             </div>
           </div>

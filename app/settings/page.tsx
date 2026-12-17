@@ -18,7 +18,7 @@ export default async function SettingsPage({ searchParams }: PageProps) {
   const { data: profile } = await supabase
     .from('profiles')
     .select(
-      'first_name, last_name, subscription_status, stripe_customer_id, email'
+      'first_name, last_name, subscription_status, stripe_customer_id'
     )
     .eq('id', user.id)
     .single()
@@ -29,7 +29,7 @@ export default async function SettingsPage({ searchParams }: PageProps) {
 
   return (
     <SettingsClient
-      email={profile?.email ?? user.email ?? ''}
+      email={user.email ?? ''}
       initialFirstName={profile?.first_name?.trim() ?? ''}
       initialLastName={profile?.last_name?.trim() ?? ''}
       subscriptionStatus={subscriptionStatus}

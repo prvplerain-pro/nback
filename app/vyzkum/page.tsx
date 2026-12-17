@@ -1,3 +1,4 @@
+import Link from 'next/link'
 import { VyzkumCardsReveal } from './VyzkumCardsReveal'
 
 export default function VyzkumPage() {
@@ -16,7 +17,7 @@ export default function VyzkumPage() {
 
       <div className="vyzkum-shell">
         <div style={{ maxWidth: '720px', margin: '0 auto' }}>
-          <a
+          <Link
             href="/"
             style={{
               fontSize: '13px',
@@ -27,7 +28,7 @@ export default function VyzkumPage() {
             }}
           >
             ← zpět
-          </a>
+          </Link>
 
           <div
             style={{

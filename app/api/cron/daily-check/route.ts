@@ -1,38 +1,31 @@
+import { createHash, timingSafeEqual } from 'node:crypto'
 import { NextRequest, NextResponse } from 'next/server'
-import { createClient } from '@supabase/supabase-js'
+import { createAdminClient } from '@/lib/supabase/admin'
+import { jsonError } from '@/lib/http'
 
+function sameSecret(a: string, b: string): boolean {
+  // Hash first so both buffers have equal length; compare in constant time.
+  const ha = createHash('sha256').update(a).digest()
+  const hb = createHash('sha256').update(b).digest()
+  return timingSafeEqual(ha, hb)
+}
+
+// Vercel Cron sends "Authorization: Bearer $CRON_SECRET".
 export async function GET(req: NextRequest) {
-  const auth = req.headers.get('authorization')
-  if (auth !== `Bearer ${process.env.CRON_SECRET}`) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  const secret = process.env.CRON_SECRET
+  if (!secret) {
+    console.error('CRON_SECRET is not set — refusing to run the daily check')
+    return jsonError(500, 'not_configured')
+  }
+  if (!sameSecret(req.headers.get('authorization') ?? '', `Bearer ${secret}`)) {
+    return jsonError(401, 'unauthorized')
   }
 
-  const supabase = createClient(
-    process.env.NEXT_PUBLIC_SUPABASE_URL!,
-    process.env.SUPABASE_SERVICE_ROLE_KEY!
-  )
-
-  const { data: profiles } = await supabase
-    .from('profiles')
-    .select('id, keys, sessions_today, streak_days')
-
-  if (!profiles?.length) return NextResponse.json({ processed: 0 })
-
-  await Promise.all(
-    profiles.map(async (profile) => {
-      const sessionsToday = profile.sessions_today ?? 0
-      const shouldDeduct = sessionsToday < 14 && profile.keys > 0
-
-      await supabase
-        .from('profiles')
-        .update({
-          keys: shouldDeduct ? profile.keys - 1 : profile.keys,
-          sessions_today: 0,
-          streak_days: shouldDeduct ? 0 : profile.streak_days,
-        })
-        .eq('id', profile.id)
-    })
-  )
-
-  return NextResponse.json({ processed: profiles.length })
+  // Idempotent: settles every finished day exactly once, however often it runs.
+  const { data, error } = await createAdminClient().rpc('run_daily_check')
+  if (error) {
+    console.error('run_daily_check failed', error)
+    return jsonError(500, 'daily_check_failed')
+  }
+  return NextResponse.json(data)
 }

@@ -1,3 +1,5 @@
+import Link from 'next/link'
+
 export default function CenyPage() {
   return (
     <>
@@ -16,7 +18,7 @@ export default function CenyPage() {
         <div style={{maxWidth:'780px', margin:'0 auto'}}>
 
           {/* Back */}
-          <a href="/" style={{fontSize:'13px', color:'#6b64a0', textDecoration:'none', display:'inline-block', marginBottom:'48px'}}>← zpět</a>
+          <Link href="/" style={{fontSize:'13px', color:'#6b64a0', textDecoration:'none', display:'inline-block', marginBottom:'48px'}}>← zpět</Link>
 
           {/* Header */}
           <div style={{textAlign:'center', marginBottom:'48px'}}>
