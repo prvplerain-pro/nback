@@ -7,6 +7,8 @@ import { createClient } from '@/lib/supabase/client'
 
 type SubStatus = 'active' | 'inactive' | 'canceled'
 
+const MIN_PASSWORD_LENGTH = 8
+
 const SUB_LABEL: Record<SubStatus, string> = {
   active: 'Aktivní',
   inactive: 'Neaktivní',
@@ -38,6 +40,7 @@ export default function SettingsClient({
   const [savingProfile, setSavingProfile] = useState(false)
   const [profileMsg, setProfileMsg] = useState('')
 
+  const [currentPassword, setCurrentPassword] = useState('')
   const [newPassword, setNewPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
   const [savingPw, setSavingPw] = useState(false)
@@ -45,6 +48,10 @@ export default function SettingsClient({
 
   const [portalLoading, setPortalLoading] = useState(false)
   const [subMsg, setSubMsg] = useState('')
+
+  const [deleteConfirm, setDeleteConfirm] = useState('')
+  const [deleting, setDeleting] = useState(false)
+  const [deleteMsg, setDeleteMsg] = useState('')
 
   async function saveNames(e: React.FormEvent) {
     e.preventDefault()
@@ -78,8 +85,12 @@ export default function SettingsClient({
   async function savePassword(e: React.FormEvent) {
     e.preventDefault()
     setPwMsg('')
-    if (newPassword.length < 6) {
-      setPwMsg('Heslo musí mít alespoň 6 znaků.')
+    if (!currentPassword) {
+      setPwMsg('Zadejte současné heslo.')
+      return
+    }
+    if (newPassword.length < MIN_PASSWORD_LENGTH) {
+      setPwMsg(`Heslo musí mít alespoň ${MIN_PASSWORD_LENGTH} znaků.`)
       return
     }
     if (newPassword !== confirmPassword) {
@@ -87,28 +98,73 @@ export default function SettingsClient({
       return
     }
     setSavingPw(true)
+    // Ověření současného hesla — ukradená session sama na změnu hesla nestačí.
+    const { error: verifyError } = await supabase.auth.signInWithPassword({ email, password: currentPassword })
+    if (verifyError) {
+      setSavingPw(false)
+      setPwMsg('Současné heslo není správné.')
+      return
+    }
     const { error } = await supabase.auth.updateUser({ password: newPassword })
     setSavingPw(false)
     if (error) {
-      setPwMsg(error.message)
+      setPwMsg(error.code === 'weak_password'
+        ? 'Heslo je příliš slabé nebo uniklo v některém známém úniku dat — zvolte jiné.'
+        : error.message)
       return
     }
+    setCurrentPassword('')
     setNewPassword('')
     setConfirmPassword('')
     setPwMsg('Heslo bylo změněno.')
   }
 
+  async function deleteAccount(e: React.FormEvent) {
+    e.preventDefault()
+    setDeleteMsg('')
+    if (deleteConfirm.trim().toLowerCase() !== email.toLowerCase()) {
+      setDeleteMsg('Pro potvrzení napište přesně e-mail svého účtu.')
+      return
+    }
+    setDeleting(true)
+    try {
+      const res = await fetch('/api/user/delete', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ confirmEmail: deleteConfirm }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        setDeleteMsg(data.message ?? 'Účet se nepodařilo smazat.')
+        setDeleting(false)
+        return
+      }
+      // Uživatel už na serveru neexistuje — stačí smazat lokální session.
+      await supabase.auth.signOut({ scope: 'local' })
+      router.replace('/')
+      router.refresh()
+    } catch {
+      setDeleteMsg('Účet se nepodařilo smazat — zkontrolujte připojení.')
+      setDeleting(false)
+    }
+  }
+
   async function openBillingPortal() {
     setSubMsg('')
     setPortalLoading(true)
-    const res = await fetch('/api/stripe/portal', { method: 'POST' })
-    const data = await res.json()
-    setPortalLoading(false)
-    if (!res.ok) {
-      setSubMsg(data.error ?? 'Nepodařilo se otevřít portál.')
-      return
+    try {
+      const res = await fetch('/api/stripe/portal', { method: 'POST' })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok || typeof data.url !== 'string') {
+        setSubMsg(data.message ?? 'Nepodařilo se otevřít portál.')
+        setPortalLoading(false)
+        return
+      }
+      window.location.href = data.url
+    } catch {
+      setSubMsg('Nepodařilo se otevřít portál — zkontrolujte připojení.')
+      setPortalLoading(false)
     }
-    if (data.url) window.location.href = data.url
   }
 
   const fieldClass =
@@ -193,10 +249,19 @@ export default function SettingsClient({
             <input
               type="password"
               className={fieldClass}
+              value={currentPassword}
+              onChange={e => setCurrentPassword(e.target.value)}
+              placeholder="Současné heslo"
+              autoComplete="current-password"
+            />
+            <input
+              type="password"
+              className={fieldClass}
               value={newPassword}
               onChange={e => setNewPassword(e.target.value)}
-              placeholder="Nové heslo"
+              placeholder={`Nové heslo (min. ${MIN_PASSWORD_LENGTH} znaků)`}
               autoComplete="new-password"
+              minLength={MIN_PASSWORD_LENGTH}
             />
             <input
               type="password"
@@ -223,15 +288,24 @@ export default function SettingsClient({
         <section className="space-y-3 pt-2 border-t border-white/10">
           <h2 className="text-xs font-semibold uppercase tracking-wider text-white/35">Data</h2>
           <p className="text-sm text-white/35">
-            Stáhnout historii sezení jako CSV (vhodné pro Excel).
+            Historie sezení jako CSV (pro Excel), nebo všechna uložená data o účtu jako JSON.
           </p>
-          <a
-            href="/api/user/export"
-            download
-            className="inline-flex items-center gap-1 text-sm text-[#6b64a0] hover:text-[#a89aff] transition-colors"
-          >
-            ↓ exportovat data (CSV)
-          </a>
+          <div className="flex flex-wrap gap-x-5 gap-y-2">
+            <a
+              href="/api/user/export"
+              download
+              className="inline-flex items-center gap-1 text-sm text-[#6b64a0] hover:text-[#a89aff] transition-colors"
+            >
+              ↓ exportovat sezení (CSV)
+            </a>
+            <a
+              href="/api/user/export?format=json"
+              download
+              className="inline-flex items-center gap-1 text-sm text-[#6b64a0] hover:text-[#a89aff] transition-colors"
+            >
+              ↓ všechna data (JSON)
+            </a>
+          </div>
         </section>
 
         {/* Předplatné */}
@@ -272,6 +346,34 @@ export default function SettingsClient({
             </Link>
           )}
           {subMsg ? <p className="text-sm text-red-400/90">{subMsg}</p> : null}
+        </section>
+
+        {/* Smazání účtu */}
+        <section className="space-y-3 pt-2 border-t border-white/10">
+          <h2 className="text-xs font-semibold uppercase tracking-wider text-white/35">Smazání účtu</h2>
+          <p className="text-sm text-white/35">
+            Nevratně smaže účet, historii sezení i statistiky. Běžící předplatné se zruší.
+            Pro potvrzení napište e-mail účtu.
+          </p>
+          <form onSubmit={deleteAccount} className="space-y-3">
+            <input
+              type="email"
+              className={fieldClass}
+              value={deleteConfirm}
+              onChange={e => setDeleteConfirm(e.target.value)}
+              placeholder={email}
+              autoComplete="off"
+              aria-label="E-mail pro potvrzení smazání účtu"
+            />
+            <button
+              type="submit"
+              disabled={deleting || deleteConfirm.trim().toLowerCase() !== email.toLowerCase()}
+              className="w-full min-h-[48px] py-3 rounded-xl font-medium text-base border border-red-400/40 text-red-300 hover:bg-red-400/10 disabled:opacity-40 transition-colors touch-manipulation"
+            >
+              {deleting ? 'Mažu…' : 'Smazat účet natrvalo'}
+            </button>
+            {deleteMsg ? <p role="alert" className="text-sm text-red-400/90">{deleteMsg}</p> : null}
+          </form>
         </section>
       </div>
     </main>

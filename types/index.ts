@@ -1,10 +1,6 @@
 export type Json = string | number | boolean | null | { [key: string]: Json } | Json[]
 
-// ── Shared constants (safe to import in client components) ─
-export const MAX_KEYS          = 3
-export const HIGH_SCORE_STREAK = 3
-export const LEVEL_UP_THRESHOLD   = 90
-export const LEVEL_DOWN_THRESHOLD = 80
+// Game constants (keys, thresholds, daily goal) live in lib/game.ts.
 
 export interface Profile {
   id: string
@@ -19,12 +15,13 @@ export interface Profile {
   streak_days: number
   sessions_today: number
   last_session_date: string | null
+  last_checked_date: string | null  // last game day settled by the daily check
   subscription_status: 'active' | 'inactive' | 'canceled'
   stripe_customer_id: string | null
   stripe_subscription_id: string | null
   referral_code: string | null
   referred_by: string | null
-  referral_bonus_given: boolean
+  referral_bonus_given: boolean     // set on the referred user once the referrer got their key
   is_admin: boolean
   created_at: string
 }

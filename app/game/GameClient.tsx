@@ -1,8 +1,21 @@
 'use client'
-import { useReducer, useEffect, useRef, useCallback } from 'react'
+import { useCallback, useEffect, useReducer, useRef } from 'react'
 import { useRouter } from 'next/navigation'
-import { GameTrial, GamePhase } from '@/types'
-import { generateTrials, getMatches, calculateScoreBreakdown, calculateSplitScore, speakLetter, preloadAudio, unlockAudio } from '@/lib/game'
+import type { GamePhase, GameTrial } from '@/types'
+import {
+  BETWEEN_MS,
+  DAILY_SESSION_GOAL,
+  FEEDBACK_MS,
+  RECOVERY_STREAK,
+  RESPONSE_MS,
+  STIMULUS_MS,
+  calculateScoreBreakdown,
+  getMatches,
+  isGameTrialList,
+  trialCount,
+  type TrialResponse,
+} from '@/lib/game'
+import { preloadAudio, speakLetter, unlockAudio } from '@/lib/audio'
 
 function vibrate() {
   if (typeof navigator !== 'undefined' && navigator.vibrate) {
@@ -25,97 +38,110 @@ function responseBarBg(
   return pressed ? 'rgba(108,92,231,0.4)' : 'rgba(255,255,255,0.03)'
 }
 
-// ── Timing constants (ms) ──────────────────────────────────
-const STIMULUS_MS  = 2500
-const RESPONSE_MS  = 500   // window after stimulus ends
-const FEEDBACK_MS  = 300
-const BETWEEN_MS   = 200
+// ── Server results ─────────────────────────────────────────
+type SaveResult = {
+  score: number
+  positionScore: number
+  audioScore: number
+  suggestedN: number
+  newKeys: number
+  newConsecutive: number
+  recoveryForfeited: boolean
+  sessionsToday: number
+}
+
+const FINISH_ERRORS: Record<string, { message: string; retryable: boolean }> = {
+  too_fast:             { message: 'Sezení proběhlo rychleji, než hra dovoluje, a nebylo uloženo.', retryable: false },
+  run_expired:          { message: 'Sezení vypršelo (trvalo déle než hodinu). Začni nové.', retryable: false },
+  run_not_found:        { message: 'Sezení už neplatí — nejspíš jsi mezitím začal(a) jiné. Začni nové.', retryable: false },
+  run_already_finished: { message: 'Toto sezení už je uložené.', retryable: false },
+  invalid_responses:    { message: 'Odpovědi se nepodařilo zpracovat. Začni nové sezení.', retryable: false },
+  locked:               { message: 'Přístup je zamčený.', retryable: false },
+}
 
 // ── State ──────────────────────────────────────────────────
 interface State {
-  phase:        GamePhase
-  nLevel:       number
-  trials:       GameTrial[]
-  currentIndex: number
-  responses:    Array<{ position: boolean; audio: boolean }>
-  pressedPos:   boolean   // whether position key pressed this trial
-  pressedAudio: boolean   // whether audio key pressed this trial
-  score:          number | null
-  positionScore:  number | null
-  audioScore:     number | null
-  suggestedN:   number | null
-  newKeys:      number | null
-  newConsecutive: number | null
-  recoveryForfeited: boolean | null
-  sessionsToday: number | null
-  saving:       boolean
+  phase:         GamePhase
+  runId:         string | null
+  isRecovery:    boolean
+  nLevel:        number
+  trials:        GameTrial[]
+  currentIndex:  number
+  responses:     TrialResponse[]
+  pressedPos:    boolean   // whether position key pressed this trial
+  pressedAudio:  boolean   // whether audio key pressed this trial
+  score:         number | null
+  positionScore: number | null
+  audioScore:    number | null
+  starting:      boolean
+  startError:    string | null
+  saving:        boolean
+  saveError:     { message: string; retryable: boolean } | null
+  result:        SaveResult | null
 }
 
 type Action =
-  | { type: 'START';      nLevel: number }
-  | { type: 'NEXT_TRIAL' }
+  | { type: 'START_REQUESTED' }
+  | { type: 'START_FAILED'; message: string }
+  | { type: 'START'; runId: string; nLevel: number; trials: GameTrial[]; isRecovery: boolean }
   | { type: 'SHOW_RESPONSE' }
-  | { type: 'SHOW_FEEDBACK'; position: boolean; audio: boolean }
+  | { type: 'SHOW_FEEDBACK' }
+  | { type: 'ADVANCE' }
   | { type: 'PRESS_POSITION' }
   | { type: 'PRESS_AUDIO' }
-  | { type: 'FINISH' }
-  | { type: 'SAVE_DONE'; suggestedN: number; newKeys: number; newConsecutive: number; recoveryForfeited: boolean; sessionsToday: number; positionScore: number | null; audioScore: number | null }
+  | { type: 'SAVE_RETRY' }
+  | { type: 'SAVE_DONE'; result: SaveResult }
+  | { type: 'SAVE_FAILED'; message: string; retryable: boolean }
 
 function reducer(state: State, action: Action): State {
   switch (action.type) {
+    case 'START_REQUESTED':
+      return { ...state, starting: true, startError: null }
+    case 'START_FAILED':
+      return { ...state, starting: false, startError: action.message }
     case 'START':
       return {
         ...state,
-        phase:        'stimulus',
-        nLevel:       action.nLevel,
-        trials:       generateTrials(action.nLevel),
-        currentIndex: 0,
-        responses:    [],
-        pressedPos:   false,
-        pressedAudio: false,
-        score:          null,
-        positionScore:  null,
-        audioScore:     null,
-        suggestedN:   null,
-        newKeys:      null,
-        newConsecutive: null,
-        recoveryForfeited: null,
-        sessionsToday: null,
-        saving:       false,
+        phase:         'stimulus',
+        runId:         action.runId,
+        isRecovery:    action.isRecovery,
+        nLevel:        action.nLevel,
+        trials:        action.trials,
+        currentIndex:  0,
+        responses:     [],
+        pressedPos:    false,
+        pressedAudio:  false,
+        score:         null,
+        positionScore: null,
+        audioScore:    null,
+        starting:      false,
+        startError:    null,
+        saving:        false,
+        saveError:     null,
+        result:        null,
       }
     case 'SHOW_RESPONSE':
-      return { ...state, phase: 'response' }
+      return state.phase === 'stimulus' ? { ...state, phase: 'response' } : state
     case 'SHOW_FEEDBACK':
+      if (state.phase !== 'response') return state
       return {
         ...state,
         phase: 'feedback',
-        responses: [
-          ...state.responses,
-          { position: action.position, audio: action.audio },
-        ],
+        responses: [...state.responses, { position: state.pressedPos, audio: state.pressedAudio }],
       }
-    case 'NEXT_TRIAL':
-      return {
-        ...state,
-        phase:        'stimulus',
-        currentIndex: state.currentIndex + 1,
-        pressedPos:   false,
-        pressedAudio: false,
+    case 'ADVANCE': {
+      if (state.phase !== 'feedback') return state
+      if (state.currentIndex < state.trials.length - 1) {
+        return {
+          ...state,
+          phase:        'stimulus',
+          currentIndex: state.currentIndex + 1,
+          pressedPos:   false,
+          pressedAudio: false,
+        }
       }
-    case 'PRESS_POSITION':
-      return state.phase === 'response' || state.phase === 'stimulus'
-        ? { ...state, pressedPos: !state.pressedPos }
-        : state
-    case 'PRESS_AUDIO':
-      return state.phase === 'response' || state.phase === 'stimulus'
-        ? { ...state, pressedAudio: !state.pressedAudio }
-        : state
-    case 'FINISH': {
-      const { overall, position, audio } = calculateScoreBreakdown(
-        state.trials,
-        state.nLevel,
-        state.responses
-      )
+      // Local score for immediate display; the server computes the official one.
+      const { overall, position, audio } = calculateScoreBreakdown(state.trials, state.nLevel, state.responses)
       return {
         ...state,
         phase: 'finished',
@@ -125,27 +151,47 @@ function reducer(state: State, action: Action): State {
         saving: true,
       }
     }
+    case 'PRESS_POSITION':
+      return state.phase === 'response' || state.phase === 'stimulus'
+        ? { ...state, pressedPos: !state.pressedPos }
+        : state
+    case 'PRESS_AUDIO':
+      return state.phase === 'response' || state.phase === 'stimulus'
+        ? { ...state, pressedAudio: !state.pressedAudio }
+        : state
+    case 'SAVE_RETRY':
+      return state.phase === 'finished' ? { ...state, saving: true, saveError: null } : state
     case 'SAVE_DONE':
       return {
         ...state,
         saving: false,
-        suggestedN: action.suggestedN,
-        newKeys: action.newKeys,
-        newConsecutive: action.newConsecutive,
-        recoveryForfeited: action.recoveryForfeited,
-        sessionsToday: action.sessionsToday,
-        positionScore: action.positionScore,
-        audioScore: action.audioScore,
+        result: action.result,
+        score: action.result.score,
+        positionScore: action.result.positionScore,
+        audioScore: action.result.audioScore,
       }
+    case 'SAVE_FAILED':
+      return { ...state, saving: false, saveError: { message: action.message, retryable: action.retryable } }
     default:
       return state
   }
 }
 
 const INIT: State = {
-  phase: 'idle', nLevel: 1, trials: [], currentIndex: 0,
+  phase: 'idle', runId: null, isRecovery: false, nLevel: 1, trials: [], currentIndex: 0,
   responses: [], pressedPos: false, pressedAudio: false,
-  score: null, positionScore: null, audioScore: null, suggestedN: null, newKeys: null, newConsecutive: null, recoveryForfeited: null, sessionsToday: null, saving: false,
+  score: null, positionScore: null, audioScore: null,
+  starting: false, startError: null, saving: false, saveError: null, result: null,
+}
+
+function isStartResponse(d: unknown): d is { runId: string; nLevel: number; trials: GameTrial[]; isRecovery: boolean } {
+  if (typeof d !== 'object' || d === null) return false
+  const o = d as Record<string, unknown>
+  return typeof o.runId === 'string'
+    && typeof o.nLevel === 'number'
+    && typeof o.isRecovery === 'boolean'
+    && isGameTrialList(o.trials)
+    && o.trials.length === trialCount(o.nLevel)
 }
 
 // ── Component ──────────────────────────────────────────────
@@ -162,124 +208,132 @@ export default function GameClient({
 }: GameClientProps) {
   const router  = useRouter()
   const [state, dispatch] = useReducer(reducer, INIT)
-  const sessionStartRef = useRef<number>(Date.now())
+  const startingRef = useRef(false)
+  const savingRunRef = useRef<string | null>(null)
+
+  const recoveryMode = state.runId ? state.isRecovery : isRecovery
 
   useEffect(() => {
     preloadAudio()
   }, [])
 
+  // One timer per phase: stimulus → response window → feedback (+ pause) → next trial.
   useEffect(() => {
-    if (state.phase === 'stimulus' && state.currentIndex === 0) {
-      sessionStartRef.current = Date.now()
+    let delay: number
+    let next: Action
+    switch (state.phase) {
+      case 'stimulus':
+        delay = STIMULUS_MS
+        next = { type: 'SHOW_RESPONSE' }
+        break
+      case 'response':
+        delay = RESPONSE_MS
+        next = { type: 'SHOW_FEEDBACK' }
+        break
+      case 'feedback':
+        delay = state.currentIndex >= state.trials.length - 1 ? FEEDBACK_MS : FEEDBACK_MS + BETWEEN_MS
+        next = { type: 'ADVANCE' }
+        break
+      default:
+        return
     }
-  }, [state.phase, state.currentIndex])
+    const id = setTimeout(() => dispatch(next), delay)
+    return () => clearTimeout(id)
+  }, [state.phase, state.currentIndex, state.trials.length])
 
-  const stateRef = useRef(state)
-  stateRef.current = state
-
-  const pressedRef = useRef({ position: false, audio: false })
-  pressedRef.current = {
-    position: state.pressedPos,
-    audio:    state.pressedAudio,
-  }
-
-  const timeoutIdsRef = useRef<ReturnType<typeof setTimeout>[]>([])
-  const clearAllTimers = () => {
-    timeoutIdsRef.current.forEach(id => clearTimeout(id))
-    timeoutIdsRef.current = []
-  }
-
-  const pushTimer = (id: ReturnType<typeof setTimeout>) => {
-    timeoutIdsRef.current.push(id)
-  }
-
-  // Watches `phase` via the guard below and `currentIndex` + `trials` in deps.
-  // Do not list `phase` in the dependency array: when it flips stimulus→response,
-  // cleanup would clearTimeout the pending RESPONSE_MS timer and the loop would stall.
+  // Letter audio at the start of each stimulus.
   useEffect(() => {
     if (state.phase !== 'stimulus') return
     const trial = state.trials[state.currentIndex]
-    if (!trial) return
+    if (trial) speakLetter(trial.letter)
+  }, [state.phase, state.currentIndex, state.trials])
 
-    clearAllTimers()
-
-    speakLetter(trial.letter)
-
-    const t1 = setTimeout(() => {
-      dispatch({ type: 'SHOW_RESPONSE' })
-      const t2 = setTimeout(() => {
-        const { position, audio } = pressedRef.current
-        dispatch({ type: 'SHOW_FEEDBACK', position, audio })
-        const t3 = setTimeout(() => {
-          const { currentIndex, trials } = stateRef.current
-          const isLast = currentIndex >= trials.length - 1
-          if (isLast) {
-            dispatch({ type: 'FINISH' })
-          } else {
-            const t4 = setTimeout(() => {
-              dispatch({ type: 'NEXT_TRIAL' })
-            }, BETWEEN_MS)
-            pushTimer(t4)
-          }
-        }, FEEDBACK_MS)
-        pushTimer(t3)
-      }, RESPONSE_MS)
-      pushTimer(t2)
-    }, STIMULUS_MS)
-    pushTimer(t1)
-
-    return clearAllTimers
-  }, [state.currentIndex, state.trials])
-
-  // Save finished session
+  // Send the responses; the server scores them and records the result.
   useEffect(() => {
-    if (state.phase !== 'finished' || !state.saving || state.score === null) return
+    if (state.phase !== 'finished' || !state.saving || !state.runId) return
+    if (savingRunRef.current === state.runId) return
+    savingRunRef.current = state.runId
 
-    const { positionScore, audioScore } = calculateSplitScore(
-      state.trials,
-      state.nLevel,
-      state.responses
-    )
-    const durationSeconds = Math.round((Date.now() - sessionStartRef.current) / 1000)
-    const playedAtHour = new Date().getHours()
-
-    fetch('/api/game/save', {
+    fetch('/api/game/finish', {
       method:  'POST',
       headers: { 'Content-Type': 'application/json' },
       body:    JSON.stringify({
-        nLevel: state.nLevel,
-        scorePercent: state.score,
-        positionScore,
-        audioScore,
-        durationSeconds,
-        playedAtHour,
+        runId: state.runId,
+        responses: state.responses,
+        playedAtHour: new Date().getHours(),
       }),
     })
-      .then(r => r.json())
-      .then(d =>
+      .then(async (res) => {
+        const data = await res.json().catch(() => ({}))
+        if (!res.ok) {
+          const known = FINISH_ERRORS[data?.error as string]
+          dispatch({
+            type: 'SAVE_FAILED',
+            message: known?.message ?? 'Výsledek se nepodařilo uložit.',
+            retryable: known ? known.retryable : true,
+          })
+          return
+        }
         dispatch({
           type: 'SAVE_DONE',
-          suggestedN: d.suggestedN,
-          newKeys: d.newKeys,
-          newConsecutive: typeof d.newConsecutive === 'number' ? d.newConsecutive : 0,
-          recoveryForfeited: d.recoveryForfeited === true,
-          sessionsToday: typeof d.sessionsToday === 'number' ? d.sessionsToday : 0,
-          positionScore,
-          audioScore,
+          result: {
+            score:              Number(data.score),
+            positionScore:      Number(data.positionScore),
+            audioScore:         Number(data.audioScore),
+            suggestedN:         Number(data.suggestedN),
+            newKeys:            Number(data.newKeys),
+            newConsecutive:     Number(data.newConsecutive) || 0,
+            recoveryForfeited:  data.recoveryForfeited === true,
+            sessionsToday:      Number(data.sessionsToday) || 0,
+          },
         })
-      )
-  }, [state.phase, state.saving, state.score, state.nLevel, state.trials, state.responses])
+      })
+      .catch(() => {
+        dispatch({ type: 'SAVE_FAILED', message: 'Výsledek se nepodařilo uložit — zkontroluj připojení.', retryable: true })
+      })
+      .finally(() => {
+        savingRunRef.current = null
+      })
+  }, [state.phase, state.saving, state.runId, state.responses])
+
+  const startRun = useCallback(async () => {
+    if (startingRef.current) return
+    startingRef.current = true
+    unlockAudio()
+    dispatch({ type: 'START_REQUESTED' })
+    try {
+      const res = await fetch('/api/game/start', { method: 'POST' })
+      const data = await res.json().catch(() => ({}))
+      if (res.status === 403 && data?.error === 'locked') {
+        router.push('/locked')
+        return
+      }
+      if (res.status === 401) {
+        router.push('/login?next=/game')
+        return
+      }
+      if (!res.ok || !isStartResponse(data)) {
+        dispatch({ type: 'START_FAILED', message: data?.message ?? 'Sezení se nepodařilo spustit. Zkus to znovu.' })
+        return
+      }
+      dispatch({ type: 'START', runId: data.runId, nLevel: data.nLevel, trials: data.trials, isRecovery: data.isRecovery })
+    } catch {
+      dispatch({ type: 'START_FAILED', message: 'Sezení se nepodařilo spustit — zkontroluj připojení.' })
+    } finally {
+      startingRef.current = false
+    }
+  }, [router])
 
   // Keyboard
-  const handleKey = useCallback((e: KeyboardEvent) => {
-    if (e.key === 'a' || e.key === 'A') dispatch({ type: 'PRESS_POSITION' })
-    if (e.key === 'l' || e.key === 'L') dispatch({ type: 'PRESS_AUDIO' })
-  }, [])
-
   useEffect(() => {
+    function handleKey(e: KeyboardEvent) {
+      if (e.repeat) return
+      if (e.key === 'a' || e.key === 'A') dispatch({ type: 'PRESS_POSITION' })
+      if (e.key === 'l' || e.key === 'L') dispatch({ type: 'PRESS_AUDIO' })
+    }
     window.addEventListener('keydown', handleKey)
     return () => window.removeEventListener('keydown', handleKey)
-  }, [handleKey])
+  }, [])
 
   const trial       = state.trials[state.currentIndex]
   const isStimulus  = state.phase === 'stimulus'
@@ -292,7 +346,7 @@ export default function GameClient({
 
   // ── Render: idle ────────────────────────────────────────
   if (state.phase === 'idle') {
-    const totalTrialsCount = initialNLevel + 20
+    const totalTrialsCount = trialCount(initialNLevel)
     return (
       <main style={{ minHeight: '100vh', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: '32px', padding: '24px', background: 'var(--bg)', touchAction: 'manipulation' }}>
 
@@ -316,7 +370,7 @@ export default function GameClient({
             textAlign: 'center',
             maxWidth: '280px',
           }}>
-            recovery mód · {consecutiveHighScores ?? 0}/3 sezení
+            recovery mód · {Math.min(consecutiveHighScores ?? 0, RECOVERY_STREAK)}/{RECOVERY_STREAK} sezení
             <br />
             <span style={{ fontSize: '11px', color: '#6b64a0' }}>
               překonej N-{initialNLevel} s ≥90 % přesností — jedno neúspěšné sezení recovery navždy uzavře
@@ -353,15 +407,19 @@ export default function GameClient({
         {/* Start button */}
         <button
           type="button"
-          onPointerDown={() => {
-            unlockAudio()
-            dispatch({ type: 'START', nLevel: initialNLevel })
-          }}
-          style={{ background: 'var(--purple)', color: '#fff', border: 'none', padding: '13px 40px', borderRadius: '10px', fontSize: '14px', fontWeight: 500, cursor: 'pointer', transition: 'all .2s', touchAction: 'manipulation' }}
+          disabled={state.starting}
+          onPointerDown={() => { void startRun() }}
+          style={{ background: 'var(--purple)', color: '#fff', border: 'none', padding: '13px 40px', borderRadius: '10px', fontSize: '14px', fontWeight: 500, cursor: state.starting ? 'default' : 'pointer', opacity: state.starting ? 0.6 : 1, transition: 'all .2s', touchAction: 'manipulation' }}
           onMouseOver={e => { e.currentTarget.style.background = '#7d6ef0' }}
           onMouseOut={e => { e.currentTarget.style.background = 'var(--purple)' }}>
-          začít sezení
+          {state.starting ? 'připravuji…' : 'začít sezení'}
         </button>
+
+        {state.startError && (
+          <p role="alert" style={{ fontSize: '13px', color: '#f87171', textAlign: 'center', maxWidth: '280px', margin: '-12px 0 0' }}>
+            {state.startError}
+          </p>
+        )}
 
       </main>
     )
@@ -370,6 +428,11 @@ export default function GameClient({
   // ── Render: finished ────────────────────────────────────
   if (state.phase === 'finished') {
     const score = state.score ?? 0
+    const result = state.result
+    const keyRegained = recoveryMode && result !== null && result.newKeys > 0
+    const forfeited = recoveryMode && result !== null && result.recoveryForfeited
+    const canPlayAgain = !keyRegained && !forfeited && !(state.saveError && !state.saveError.retryable && state.saveError.message === FINISH_ERRORS.locked.message)
+
     return (
       <Screen touchAction="manipulation">
         <h2 className="text-2xl font-bold">Session Complete</h2>
@@ -393,12 +456,12 @@ export default function GameClient({
 
         <p className="text-white/50">N-{state.nLevel} · {totalTrials} trials</p>
 
-        {!isRecovery && state.sessionsToday !== null && (
+        {!recoveryMode && result && (
           <div style={{ width: '100%', maxWidth: '320px' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px', color: 'var(--text3)', marginBottom: '8px' }}>
               <span>dnešní sezení</span>
-              <span style={{ color: state.sessionsToday >= 14 ? 'var(--success)' : 'var(--purple2)' }}>
-                {Math.min(state.sessionsToday, 14)} / 14
+              <span style={{ color: result.sessionsToday >= DAILY_SESSION_GOAL ? 'var(--success)' : 'var(--purple2)' }}>
+                {Math.min(result.sessionsToday, DAILY_SESSION_GOAL)} / {DAILY_SESSION_GOAL}
               </span>
             </div>
             <div style={{ height: '4px', background: 'rgba(255,255,255,0.06)', borderRadius: '2px', overflow: 'hidden' }}>
@@ -406,13 +469,13 @@ export default function GameClient({
                 style={{
                   height: '100%',
                   borderRadius: '2px',
-                  background: state.sessionsToday >= 14 ? 'var(--success)' : 'var(--purple)',
-                  width: `${Math.min((state.sessionsToday / 14) * 100, 100)}%`,
+                  background: result.sessionsToday >= DAILY_SESSION_GOAL ? 'var(--success)' : 'var(--purple)',
+                  width: `${Math.min((result.sessionsToday / DAILY_SESSION_GOAL) * 100, 100)}%`,
                   transition: 'width .4s ease',
                 }}
               />
             </div>
-            {state.sessionsToday >= 14 && (
+            {result.sessionsToday >= DAILY_SESSION_GOAL && (
               <div style={{ fontSize: '12px', color: 'var(--success)', marginTop: '8px', textAlign: 'center' }}>
                 ✓ denní cíl splněn
               </div>
@@ -424,57 +487,65 @@ export default function GameClient({
           <p className="text-white/30 text-sm animate-pulse">Saving...</p>
         ) : (
           <div className="space-y-3 text-center">
-            {!isRecovery && state.newKeys !== null && (
+            {state.saveError && (
+              <div role="alert" style={{ fontSize: '13px', color: '#f87171', maxWidth: '300px', margin: '0 auto', lineHeight: 1.5 }}>
+                {state.saveError.message}
+                {state.saveError.retryable && (
+                  <div style={{ marginTop: '10px' }}>
+                    <button
+                      type="button"
+                      onClick={() => dispatch({ type: 'SAVE_RETRY' })}
+                      className="px-4 py-2 rounded-xl text-sm font-semibold border border-white/20 hover:border-white/40 transition-all"
+                      style={{ color: '#e8e6ff' }}>
+                      Zkusit uložit znovu
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+            {!recoveryMode && result && (
               <div className="flex gap-2 justify-center">
                 {Array.from({ length: 3 }).map((_, i) => (
-                  <span key={i} className={`text-2xl ${i < (state.newKeys ?? 0) ? 'flame-icon' : 'flame-icon empty'}`}>🔥</span>
+                  <span key={i} className={`text-2xl ${i < result.newKeys ? 'flame-icon' : 'flame-icon empty'}`}>🔥</span>
                 ))}
               </div>
             )}
-            {isRecovery && state.newKeys !== null && (
+            {recoveryMode && result && (
               <div style={{
                 fontSize: '13px',
-                color: state.recoveryForfeited ? '#f87171' : state.newKeys > 0 ? '#4ade80' : '#8a82c0',
-                background: state.recoveryForfeited ? 'rgba(248,113,113,0.08)' : state.newKeys > 0 ? 'rgba(74,222,128,0.1)' : 'rgba(255,255,255,0.04)',
-                border: `0.5px solid ${state.recoveryForfeited ? 'rgba(248,113,113,0.25)' : state.newKeys > 0 ? 'rgba(74,222,128,0.3)' : 'rgba(130,110,255,0.15)'}`,
+                color: result.recoveryForfeited ? '#f87171' : result.newKeys > 0 ? '#4ade80' : '#8a82c0',
+                background: result.recoveryForfeited ? 'rgba(248,113,113,0.08)' : result.newKeys > 0 ? 'rgba(74,222,128,0.1)' : 'rgba(255,255,255,0.04)',
+                border: `0.5px solid ${result.recoveryForfeited ? 'rgba(248,113,113,0.25)' : result.newKeys > 0 ? 'rgba(74,222,128,0.3)' : 'rgba(130,110,255,0.15)'}`,
                 borderRadius: '10px',
                 padding: '12px 16px',
                 textAlign: 'center',
                 maxWidth: '280px',
                 margin: '0 auto',
               }}>
-                {state.newKeys > 0
+                {result.newKeys > 0
                   ? '🗝️ Klíč získán! Přístup obnoven.'
-                  : state.recoveryForfeited
+                  : result.recoveryForfeited
                     ? 'Recovery už není — další hra není. Pokračuj sdílením nebo předplatným.'
-                    : `${state.newConsecutive ?? 0}/3 sezení splněno — pokračuj`}
+                    : `${result.newConsecutive}/${RECOVERY_STREAK} sezení splněno — pokračuj`}
               </div>
             )}
-            {!isRecovery && state.suggestedN !== null && state.suggestedN !== state.nLevel && (
+            {!recoveryMode && result && result.suggestedN !== state.nLevel && (
               <p className="text-sm" style={{ color: 'var(--accent)' }}>
-                {state.suggestedN > state.nLevel ? '⬆️' : '⬇️'} Next session: N-{state.suggestedN}
+                {result.suggestedN > state.nLevel ? '⬆️' : '⬇️'} Next session: N-{result.suggestedN}
               </p>
             )}
             <div className="flex w-full max-w-sm mx-auto flex-col gap-3 sm:flex-row sm:justify-center">
-              {!(
-                (isRecovery && state.newKeys !== null && state.newKeys > 0)
-                || (isRecovery && state.recoveryForfeited)
-              ) && (
+              {canPlayAgain && !(state.saveError?.retryable) && (
                 <button
                   type="button"
-                  onPointerDown={() => {
-                    unlockAudio()
-                    dispatch({
-                      type: 'START',
-                      nLevel: isRecovery ? initialNLevel : (state.suggestedN ?? state.nLevel),
-                    })
-                  }}
+                  disabled={state.starting}
+                  onPointerDown={() => { void startRun() }}
                   className="w-full sm:w-auto px-6 py-3 rounded-xl font-semibold transition-all hover:scale-105 min-h-[48px]"
-                  style={{ background: 'var(--accent)', touchAction: 'manipulation' }}>
-                  Play Again
+                  style={{ background: 'var(--accent)', touchAction: 'manipulation', opacity: state.starting ? 0.6 : 1 }}>
+                  {state.starting ? 'připravuji…' : 'Play Again'}
                 </button>
               )}
-              {isRecovery && state.newKeys !== null && state.newKeys > 0 ? (
+              {keyRegained ? (
                 <button
                   type="button"
                   onClick={() => router.push('/dashboard')}
@@ -482,7 +553,7 @@ export default function GameClient({
                   style={{ background: 'var(--accent)', touchAction: 'manipulation' }}>
                   Dashboard
                 </button>
-              ) : isRecovery && state.recoveryForfeited ? (
+              ) : forfeited ? (
                 <>
                   <button
                     type="button"
@@ -509,6 +580,9 @@ export default function GameClient({
                 </button>
               )}
             </div>
+            {state.startError && (
+              <p role="alert" style={{ fontSize: '13px', color: '#f87171', margin: 0 }}>{state.startError}</p>
+            )}
           </div>
         )}
       </Screen>

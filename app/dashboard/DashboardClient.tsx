@@ -5,6 +5,7 @@ import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { Chart, registerables } from 'chart.js'
 import { createClient } from '@/lib/supabase/client'
+import { DAILY_SESSION_GOAL, msUntilGameDayEnd } from '@/lib/game'
 import Onboarding from '@/components/Onboarding'
 
 Chart.register(...registerables)
@@ -229,8 +230,8 @@ export default function DashboardClient({
                 <div style={{ width: '100%', marginBottom: 18 }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, marginBottom: 8 }}>
                     <span style={{ color: 'var(--text3)' }}>dnešní trénink</span>
-                    <span style={{ color: sessionsToday >= 14 ? 'var(--success)' : 'var(--purple2)' }}>
-                      {Math.min(sessionsToday, 14)} / 14
+                    <span style={{ color: sessionsToday >= DAILY_SESSION_GOAL ? 'var(--success)' : 'var(--purple2)' }}>
+                      {Math.min(sessionsToday, DAILY_SESSION_GOAL)} / {DAILY_SESSION_GOAL}
                     </span>
                   </div>
                   <div style={{ height: 4, background: 'rgba(255,255,255,0.06)', borderRadius: 2, overflow: 'hidden' }}>
@@ -238,8 +239,8 @@ export default function DashboardClient({
                       style={{
                         height: '100%',
                         borderRadius: 2,
-                        background: sessionsToday >= 14 ? 'var(--success)' : 'var(--purple)',
-                        width: `${Math.min((sessionsToday / 14) * 100, 100)}%`,
+                        background: sessionsToday >= DAILY_SESSION_GOAL ? 'var(--success)' : 'var(--purple)',
+                        width: `${Math.min((sessionsToday / DAILY_SESSION_GOAL) * 100, 100)}%`,
                       }}
                     />
                   </div>
@@ -259,7 +260,7 @@ export default function DashboardClient({
                     : '▶ hrát dnes'}
                 </button>
                 {isAdmin && (
-                  <a
+                  <Link
                     href="/admin"
                     style={{
                       fontSize: '12px',
@@ -270,7 +271,7 @@ export default function DashboardClient({
                     }}
                   >
                     admin →
-                  </a>
+                  </Link>
                 )}
               </div>
             </div>
@@ -376,11 +377,9 @@ function MidnightCountdown() {
   const [timeLeft, setTimeLeft] = useState('')
 
   useEffect(() => {
+    // Herní den končí o půlnoci českého času (stejně jako na serveru).
     function update() {
-      const now = new Date()
-      const midnight = new Date()
-      midnight.setHours(24, 0, 0, 0)
-      const diff = midnight.getTime() - now.getTime()
+      const diff = msUntilGameDayEnd()
       const h = Math.floor(diff / 3600000)
       const m = Math.floor((diff % 3600000) / 60000)
       setTimeLeft(`${h}h ${m}m`)

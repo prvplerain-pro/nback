@@ -1,15 +1,13 @@
 import { NextResponse } from 'next/server'
 import { stripe } from '@/lib/stripe'
 import { createClient } from '@/lib/supabase/server'
+import { getAppUrl } from '@/lib/appUrl'
+import { jsonError } from '@/lib/http'
 
 export async function POST() {
   const supabase = await createClient()
-  const {
-    data: { user },
-  } = await supabase.auth.getUser()
-  if (!user) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-  }
+  const { data: { user } } = await supabase.auth.getUser()
+  if (!user) return jsonError(401, 'unauthorized')
 
   const { data: profile } = await supabase
     .from('profiles')
@@ -18,14 +16,17 @@ export async function POST() {
     .single()
 
   if (!profile?.stripe_customer_id) {
-    return NextResponse.json({ error: 'Žádné předplatné' }, { status: 400 })
+    return jsonError(400, 'no_subscription', 'Žádné předplatné')
   }
 
-  const base = process.env.NEXT_PUBLIC_APP_URL ?? 'http://localhost:3000'
-  const session = await stripe.billingPortal.sessions.create({
-    customer: profile.stripe_customer_id,
-    return_url: `${base}/settings`,
-  })
-
-  return NextResponse.json({ url: session.url })
+  try {
+    const session = await stripe.billingPortal.sessions.create({
+      customer: profile.stripe_customer_id,
+      return_url: `${getAppUrl()}/settings`,
+    })
+    return NextResponse.json({ url: session.url })
+  } catch (err) {
+    console.error('stripe portal failed', err)
+    return jsonError(502, 'portal_failed', 'Nepodařilo se otevřít portál.')
+  }
 }

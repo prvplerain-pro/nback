@@ -1,18 +1,40 @@
 'use client'
 import { useState } from 'react'
+import { useRouter } from 'next/navigation'
 
 export default function SubscribeClient({ email }: { email: string }) {
+  const router = useRouter()
   const [loading, setLoading] = useState<'monthly' | 'annual' | null>(null)
+  const [error, setError] = useState('')
 
   async function subscribe(plan: 'monthly' | 'annual') {
     setLoading(plan)
-    const res = await fetch('/api/stripe/checkout', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ plan }),
-    })
-    const { url } = await res.json()
-    window.location.href = url
+    setError('')
+    try {
+      const res = await fetch('/api/stripe/checkout', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ plan }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (res.status === 409) {
+        router.push('/dashboard')
+        return
+      }
+      if (res.status === 401) {
+        router.push('/login?next=/subscribe')
+        return
+      }
+      if (!res.ok || typeof data.url !== 'string' || !data.url.startsWith('https://')) {
+        setError(data.message ?? 'Platební bránu se nepodařilo otevřít. Zkus to prosím znovu.')
+        setLoading(null)
+        return
+      }
+      window.location.href = data.url
+    } catch {
+      setError('Platební bránu se nepodařilo otevřít — zkontroluj připojení.')
+      setLoading(null)
+    }
   }
 
   return (
@@ -135,6 +157,12 @@ export default function SubscribeClient({ email }: { email: string }) {
           {loading && (
             <p style={{ textAlign: 'center', fontSize: '13px', color: '#6b64a0', marginBottom: '16px', animation: 'pulse 1.5s infinite' }}>
               přesměrovávám na platební bránu...
+            </p>
+          )}
+
+          {error && (
+            <p role="alert" style={{ textAlign: 'center', fontSize: '13px', color: '#f87171', marginBottom: '16px' }}>
+              {error}
             </p>
           )}
 

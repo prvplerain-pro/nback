@@ -1,7 +1,6 @@
 import { redirect } from 'next/navigation'
 import { createClient } from '@/lib/supabase/server'
-import { nextNLevel } from '@/lib/game'
-import { Profile } from '@/types'
+import { expectedNLevel } from '@/lib/game'
 import GameClient from './GameClient'
 
 export default async function GamePage() {
@@ -10,7 +9,7 @@ export default async function GamePage() {
   if (!user) redirect('/login')
 
   const [{ data: profile }, { data: lastSession }] = await Promise.all([
-    supabase.from('profiles').select('*').eq('id', user.id).single<Profile>(),
+    supabase.from('profiles').select('keys, recovery_forfeited, high_score').eq('id', user.id).single(),
     supabase
       .from('game_sessions')
       .select('n_level, score')
@@ -25,10 +24,12 @@ export default async function GamePage() {
     redirect(profile.recovery_forfeited ? '/locked' : '/recovery')
   }
 
-  // Stejná adaptivní logika jako po sezení: ≥90 % → +1 N, <80 % → −1 N, jinak stejné N
-  const initialNLevel = lastSession
-    ? nextNLevel(lastSession.n_level, lastSession.score)
-    : profile.high_score
+  // Jen pro zobrazení — skutečné N určí server při startu sezení (/api/game/start).
+  const initialNLevel = expectedNLevel({
+    highScore: profile.high_score,
+    isRecovery: false,
+    lastSession: lastSession ? { nLevel: lastSession.n_level, score: lastSession.score } : null,
+  })
 
   return <GameClient initialNLevel={initialNLevel} />
 }

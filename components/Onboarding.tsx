@@ -1,5 +1,5 @@
 'use client'
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useSyncExternalStore } from 'react'
 
 const STEPS = [
   {
@@ -41,9 +41,9 @@ function Demo() {
   const [phase, setPhase] = useState<'show' | 'answer'>('show')
 
   useEffect(() => {
-    setPhase('show')
     const t1 = setTimeout(() => setPhase('answer'), 1800)
     const t2 = setTimeout(() => {
+      setPhase('show')
       setStep(s => (s + 1) % DEMO_SEQUENCE.length)
     }, 3200)
     return () => { clearTimeout(t1); clearTimeout(t2) }
@@ -171,27 +171,35 @@ function Demo() {
   )
 }
 
+const ONBOARDING_KEY = 'onboarding_done'
+const noopSubscribe = () => () => {}
+
 export default function Onboarding() {
   const [step, setStep] = useState(0)
-  const [visible, setVisible] = useState(false)
+  const [dismissed, setDismissed] = useState(false)
+  // Server render: hidden; in the browser: shown until it has been completed once.
+  const alreadyDone = useSyncExternalStore(
+    noopSubscribe,
+    () => localStorage.getItem(ONBOARDING_KEY) !== null,
+    () => true,
+  )
+  const visible = !alreadyDone && !dismissed
 
-  useEffect(() => {
-    const done = localStorage.getItem('onboarding_done')
-    if (!done) setVisible(true)
-  }, [])
+  function finish() {
+    localStorage.setItem(ONBOARDING_KEY, '1')
+    setDismissed(true)
+  }
 
   function next() {
     if (step < STEPS.length - 1) {
       setStep(step + 1)
     } else {
-      localStorage.setItem('onboarding_done', '1')
-      setVisible(false)
+      finish()
     }
   }
 
   function skip() {
-    localStorage.setItem('onboarding_done', '1')
-    setVisible(false)
+    finish()
   }
 
   if (!visible) return null

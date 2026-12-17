@@ -1,6 +1,6 @@
 import { redirect } from 'next/navigation'
 import { createClient } from '@/lib/supabase/server'
-import { Profile } from '@/types'
+import { expectedNLevel } from '@/lib/game'
 import GameClient from '../game/GameClient'
 
 export default async function RecoveryPage() {
@@ -10,9 +10,9 @@ export default async function RecoveryPage() {
 
   const { data: profile } = await supabase
     .from('profiles')
-    .select('*')
+    .select('keys, recovery_forfeited, high_score, consecutive_high_scores')
     .eq('id', user.id)
-    .single<Profile>()
+    .single()
 
   if (!profile) redirect('/login')
   if (profile.keys > 0) redirect('/game')
@@ -20,7 +20,7 @@ export default async function RecoveryPage() {
 
   return (
     <GameClient
-      initialNLevel={profile.high_score}
+      initialNLevel={expectedNLevel({ highScore: profile.high_score, isRecovery: true, lastSession: null })}
       isRecovery
       consecutiveHighScores={profile.consecutive_high_scores}
     />
